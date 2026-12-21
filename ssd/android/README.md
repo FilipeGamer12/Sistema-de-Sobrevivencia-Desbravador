@@ -17,6 +17,7 @@ App Android que abre a interface web do S.S.D. que roda no computador. Não copi
 - **Voltar** navega para a tela anterior. Na primeira tela, aparece a opção **Trocar servidor**, **Desconectar** ou **Sair**.
 - Links para fora do S.S.D. (sites, telefone de emergência) abrem no app certo do celular.
 - O Mapa pede a permissão de localização do Android na primeira vez que precisar.
+- A câmera (fundo **Câmera** do Céu imersivo) só é pedida quando você toca em Câmera, e só funciona pelo endereço https.
 
 ## Gerar o APK
 

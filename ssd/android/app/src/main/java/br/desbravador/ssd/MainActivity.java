@@ -22,6 +22,7 @@ import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.GeolocationPermissions;
+import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -48,6 +49,7 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final int PEDIDO_GPS = 1;
     private static final int PEDIDO_ARQUIVO = 2;
+    private static final int PEDIDO_CAMERA = 3;
     private static final String PREFS = "ssd";
     private static final String CHAVE_DIGITADO = "digitado";
     private static final String CHAVE_BASE = "base";
@@ -71,6 +73,7 @@ public class MainActivity extends Activity {
     private GeolocationPermissions.Callback gpsPendente;
     private String gpsOrigem;
     private ValueCallback<Uri[]> arquivoPendente;
+    private PermissionRequest cameraPendente;
 
     @Override
     protected void onCreate(Bundle salvo) {
@@ -182,6 +185,30 @@ public class MainActivity extends Activity {
                     requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
                             Manifest.permission.ACCESS_COARSE_LOCATION}, PEDIDO_GPS);
                 }
+            }
+
+            @Override
+            public void onPermissionRequest(PermissionRequest pedido) {
+                // A página pediu a câmera (getUserMedia): acontece quando a pessoa toca em "Câmera" no Céu imersivo.
+                boolean soVideo = true;
+                for (String r : pedido.getResources()) soVideo &= PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r);
+                Uri origem = pedido.getOrigin();
+                if (!soVideo || host == null || origem == null || !host.equalsIgnoreCase(origem.getHost())) {
+                    pedido.deny(); // só a câmera, e só para o servidor do S.S.D.
+                    return;
+                }
+                if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    pedido.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                } else {
+                    if (cameraPendente != null) cameraPendente.deny();
+                    cameraPendente = pedido;
+                    requestPermissions(new String[]{Manifest.permission.CAMERA}, PEDIDO_CAMERA);
+                }
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest pedido) {
+                if (pedido == cameraPendente) cameraPendente = null;
             }
 
             @Override
@@ -317,6 +344,13 @@ public class MainActivity extends Activity {
             for (int r : resultados) ok |= r == PackageManager.PERMISSION_GRANTED;
             gpsPendente.invoke(gpsOrigem, ok, false);
             gpsPendente = null;
+        } else if (codigo == PEDIDO_CAMERA && cameraPendente != null) {
+            if (resultados.length > 0 && resultados[0] == PackageManager.PERMISSION_GRANTED) {
+                cameraPendente.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+            } else {
+                cameraPendente.deny();
+            }
+            cameraPendente = null;
         }
     }
 
