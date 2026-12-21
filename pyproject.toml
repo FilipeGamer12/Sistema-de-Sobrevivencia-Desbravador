@@ -1,0 +1,30 @@
+[project]
+name = "ssd"
+version = "0.2.1"
+description = "S.S.D.: mapas, guias, Bíblia, IA e rede mesh offline"
+requires-python = ">=3.10"
+# pyvalhalla = motor de rotas offline (vem por padrão; há pacote pronto para Python 3.12+ no Linux e no Windows)
+dependencies = ["starlette>=0.37", "uvicorn>=0.30", "pywebview>=5.0", "pyvalhalla>=3.9; python_version>='3.12'",
+                "cryptography>=41", "truststore>=0.9"]
+
+[project.optional-dependencies]
+mesh = ["rns>=0.9", "lxmf>=0.6"]
+mdns = ["zeroconf>=0.130"]
+wiki = ["libzim>=3.4"]
+pdf = ["pypdf>=4"]
+routing = ["pyvalhalla"]
+dev = ["pytest>=8", "httpx2", "playwright>=1.45"]   # testes automáticos: python -m pytest (as telas usam o Chrome ou o Edge do computador)
+all = ["libzim>=3.4", "pypdf>=4", "rns>=0.9", "lxmf>=0.6", "zeroconf>=0.130", "pyvalhalla"]
+
+[project.scripts]
+ssd = "ssd.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["ssd*"]
+
+[tool.setuptools.package-data]
+ssd = ["web/**/*", "locales/*.json", "content/**/*"]
