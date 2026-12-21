@@ -1,0 +1,93 @@
+# S.S.D.
+
+Kit offline em Python com interface web (janela própria via pywebview, ou qualquer navegador):
+**mapas** (PMTiles + rotas Valhalla), **guias** de primeiros socorros e sobrevivência, **Bíblia** (clássica + linguagem atual),
+**Wikipédia offline** opcional (arquivos Kiwix .zim), **assistente de IA** opcional (LFM via llama.cpp) e **rede** local/mesh
+(sala de chat + Reticulum). Interface em pt-BR.
+
+| Módulo         | O que tem                                                                                                                         | Download         |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| Guias           | 22 guias de primeiros socorros e sobrevivência + seus PDFs importados                                                            | já incluso      |
+| Bíblia         | ACF (clássica) e Bíblia Livre (atual), busca, comparação, 98 gravuras de Doré                                                | ~10 MB + 3 MB    |
+| Wikipédia      | catálogo do Kiwix em português (versões completas, sem imagens ou resumidas)                                                   | 1 GB a 40+ GB    |
+| Mapas           | Brasil por região, Brasil completo, mundo; rotas offline montadas junto com o mapa da região                                    | 100 MB a 100+ GB |
+| Assistente      | LFM2 350M / LFM2.5 1.2B / LFM2.5 2.6B, escolhido em Ajustes                                                                       | 0,25 a 1,6 GB    |
+| Rede            | sala de chat local + malha Reticulum (Wi-Fi, cabo, LoRa/BT via RNode), internet compartilhada por Wi-Fi e cópia entre estações | já incluso      |
+| MDA Wiki        | páginas do mda.wiki.br: online quando há internet; cada página aberta fica salva para ler offline                              | conforme o uso   |
+| Céu noturno    | estrelas, constelações, Cruzeiro do Sul, Lua e planetas calculados no próprio aparelho                                         | já incluso      |
+| Mapas próprios | PDF ou imagem (trilha, croqui) por cima do mapa, posicionado por 2 pontos                                                         | já incluso      |
+
+## Instalar no Linux
+
+Arch/CachyOS/Manjaro, Debian/Ubuntu/Mint, Fedora e openSUSE (o instalador reconhece o gerenciador de pacotes):
+
+```bash
+bash install.sh       # pacotes do sistema, ambiente Python, motor de rotas e componentes do mapa
+ssd                   # janela própria
+ssd serve --open      # só servidor + abre o navegador
+```
+
+## Instalar no Windows
+
+1. Instale o [Python 3.12](https://www.python.org/downloads/)+ marcando **Add python.exe to PATH**.
+2. Extraia o projeto e clique duas vezes em `instalar-windows.bat`.
+3. Abra com `ssd.bat` (janela própria) ou, no terminal, `ssd.bat serve --open` (navegador).
+4. Opcional, para o Assistente: `winget install llama.cpp`.
+5. Para abrir no celular: rode `liberar-rede-windows.bat` (pede administrador). Ele libera no Firewall do Windows a porta 8765 (página), 8443 (página segura), 5353 (ssd.local) e 29716/42671 (malha). Sem isso, numa rede marcada como "Pública", o Windows recusa as conexões vindas de outros aparelhos.
+
+No Windows não funciona o GPS por receptor (gpsd); as rotas offline funcionam (testado). O resto é igual ao Linux.
+
+**GPS do celular:** o navegador só entrega a localização a páginas seguras. Abra no celular o endereço `https://IP-DO-COMPUTADOR:8443` (aparece na tela inicial). Como o S.S.D. funciona sem internet, o certificado é criado por ele mesmo: na primeira vez, toque em "Avançado" e "Continuar". Cada aparelho usa a própria localização.
+
+Dados em `~/.local/share/ssd`, configuração em `~/.config/ssd/config.json`.
+
+**No celular** a interface tem o menu ☰ e o botão SOS no topo, e funciona em pé e deitado.
+
+## Testes automáticos
+
+`testar.bat` (Windows) ou `.venv/bin/python -m pytest -q tests` (Linux). Além do servidor, os testes abrem cada tela no Chrome ou no Edge
+do computador (via Playwright), em tamanho de celular em pé, deitado e de computador, e acusam erro de JavaScript, texto sem tradução,
+conteúdo saindo da tela e problemas no menu. Sem Chrome/Edge, esses testes são pulados.
+
+## Importar Livros
+
+Pela interface: **Guias → Importar livro em PDF**. Ou pelo terminal:
+
+```bash
+ssd import-pdf "/caminho/The Book.pdf" --name the-book --title "The Book"
+```
+
+Cada página do PDF é exibida como está no livro (categoria "O Livro"), com botões Anterior/Próxima. O texto das páginas fica só no índice de busca e no assistente. O visualizador (pdf.js) é baixado uma vez junto com os componentes do mapa.
+Se o livro é em inglês: busque com termos em inglês (ex.: *soap*, *water*); o assistente responde em português.
+
+## Busca no mapa, registro e desinstalação
+
+- **Busca no mapa**: a barra no topo do mapa acha cidades, bairros, ruas, praias e lugares (farmácia, hospital, mercado…) nos mapas baixados, sem internet. O índice é montado sozinho depois de baixar uma região (cerca de 1 minuto). Endereço com número usa o OpenStreetMap quando há internet (pode desligar em Ajustes).
+- **Registro (log)**: o console mostra aparelhos conectados, tarefas, erros e um resumo a cada 5 minutos (`log_interval_min` na configuração; 0 desliga). O registro completo fica em `<dados>/logs/ssd.log`. Para mais detalhes no console: `set SSD_DEBUG=1` antes de abrir.
+- **Wikipédia**: downloads continuam de onde pararam (inclusive depois de fechar o S.S.D.). O assistente consulta os artigos baixados.
+- **Desinstalar**: Ajustes → Desinstalar (só no próprio computador). Apaga os dados, o ambiente `.venv` e as regras do firewall; a pasta do projeto fica, para você apagar à mão.
+
+## Como economiza recursos
+
+- Um único processo Python (Starlette/uvicorn); módulos pesados só carregam quando usados.
+- Guias e Bíblia: SQLite FTS5. Mapas: um arquivo PMTiles por região, lido por faixas (sem servidor de tiles).
+- IA: `llama-server` é iniciado ao primeiro uso e encerrado após o tempo ocioso (padrão 5 min).
+- Rotas: Valhalla lê os tiles por mmap; construir o grafo é a única etapa pesada (feche outros programas).
+
+## Estrutura
+
+```
+ssd/app.py        registra módulos     ssd/gui.py       janela pywebview
+ssd/modules/      guides bible dore wiki mda maps custommaps gps ai mesh sync system
+ssd/hotspot.py    internet por Wi-Fi   ssd/hints.py     comandos de instalação de cada sistema
+ssd/content/      guias em Markdown    ssd/web/app.js   base da interface; ssd/web/js/ uma tela por arquivo
+ssd/locales/      todos os textos      tests/           testes do servidor e das telas
+```
+
+Para adicionar um guia: crie um `.md` em `~/.local/share/ssd/guides/` com cabeçalho `title`, `category`, `order`.
+
+## Licenças e créditos
+
+Mapas © colaboradores do OpenStreetMap (ODbL) via Protomaps. Céu: dados do d3-celestial © Olaf Frohn (BSD-3). MDA Wiki: conteúdo de mda.wiki.br, salvo só quando aberto. Bíblia Livre: CC BY 3.0 BR. Gravuras de Gustave Doré:
+domínio público (Project Gutenberg #8710). Wikipédia: CC BY-SA, pacotes do Kiwix. Modelos LFM: licença LFM Open License
+(confira os termos para uso comercial). Guias iniciais: texto original, **a revisar com fontes oficiais** (Ministério da Saúde, SAMU, Cruz Vermelha).

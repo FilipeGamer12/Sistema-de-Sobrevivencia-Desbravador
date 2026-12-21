@@ -1,0 +1,412 @@
+"""Mapas offline: PMTiles (vetorial, arquivo único) + rotas com Valhalla + busca de lugares."""
+import json
+import logging
+import os
+import platform
+import re
+import shutil
+import subprocess
+import tarfile
+import io
+from pathlib import Path
+
+from starlette.exceptions import HTTPException
+from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from starlette.concurrency import run_in_threadpool
+
+from .. import config, geoindex, net, tasks, vendor
+
+# bbox = minLon,minLat,maxLon,maxLat. "geofabrik" = caminho do extrato OSM para rotas.
+REGIONS = {
+    "mundo-base": {"name": "Mundo (visão geral, zoom baixo)", "bbox": None, "maxzoom": 6, "hint": "poucas dezenas de MB"},
+    "brasil": {"name": "Brasil completo", "bbox": "-74.0,-34.0,-28.8,5.4", "geofabrik": "south-america/brazil"},
+    "norte": {"name": "Região Norte", "bbox": "-74.0,-13.7,-45.7,5.3", "geofabrik": "south-america/brazil/norte"},
+    "nordeste": {"name": "Região Nordeste", "bbox": "-48.8,-18.4,-34.7,-1.0", "geofabrik": "south-america/brazil/nordeste"},
+    "centro-oeste": {"name": "Região Centro-Oeste", "bbox": "-61.7,-24.1,-45.9,-7.3", "geofabrik": "south-america/brazil/centro-oeste"},
+    "sudeste": {"name": "Região Sudeste", "bbox": "-53.2,-25.4,-39.6,-14.2", "geofabrik": "south-america/brazil/sudeste"},
+    "sul": {"name": "Região Sul", "bbox": "-57.7,-33.8,-48.0,-22.5", "geofabrik": "south-america/brazil/sul"},
+    "mundo": {"name": "Mundo completo", "bbox": None, "hint": "mais de 100 GB — só com muito espaço"},
+}
+log = logging.getLogger("ssd.mapas")
+MAPS = config.DIRS["maps"]
+ROUTING = config.DIRS["routing"]
+
+
+# ---------- ferramenta pmtiles ----------
+def pmtiles_bin():
+    local = config.DIRS["bin"] / f"pmtiles{config.EXE}"
+    return config.which("pmtiles") or (str(local) if local.exists() else None)
+
+
+def ensure_pmtiles(progress):
+    if pmtiles_bin():
+        return pmtiles_bin()
+    progress(msg="Baixando a ferramenta pmtiles…")
+    arch = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine().lower(), "x86_64")
+    # descobre a versão pelo redirecionamento de /releases/latest (não depende da API, que tem limite de uso)
+    with net.urlopen("https://github.com/protomaps/go-pmtiles/releases/latest", timeout=30) as r:
+        final = r.geturl()
+    tag = final.rsplit("/", 1)[-1]
+    osname, ext = ("Windows", "zip") if config.WINDOWS else ("Linux", "tar.gz")
+    url = f"https://github.com/protomaps/go-pmtiles/releases/download/{tag}/go-pmtiles_{tag.lstrip('v')}_{osname}_{arch}.{ext}"
+    data = net.get(url, timeout=180)
+    dest = config.DIRS["bin"] / f"pmtiles{config.EXE}"
+    if config.WINDOWS:
+        import zipfile
+        dest.write_bytes(zipfile.ZipFile(io.BytesIO(data)).read("pmtiles.exe"))
+        return str(dest)
+    tf = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
+    dest.write_bytes(tf.extractfile("pmtiles").read())
+    dest.chmod(0o755)
+    return str(dest)
+
+
+def latest_build_url():
+    builds = json.loads(net.get("https://build-metadata.protomaps.dev/builds.json", timeout=30))
+    key = sorted(b["key"] for b in builds)[-1]
+    return f"https://build.protomaps.com/{key}"
+
+
+def region_geojson(rid):
+    """Contorno oficial da região/estado (arquivo .poly da Geofabrik) convertido para GeoJSON.
+    Com ele o recorte do mapa leva só aquela área (ex.: Sul = PR, SC e RS), não o retângulo em volta."""
+    gf = REGIONS.get(rid, {}).get("geofabrik")
+    if not gf:
+        return None
+    f = MAPS / "contornos" / f"{rid}.geojson"
+    if not f.exists():
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with net.urlopen(f"https://download.geofabrik.de/{gf}.poly", 60) as r:
+            text = r.read().decode("utf-8", "replace")
+        polys, ring, hole = [], None, False
+        for line in text.splitlines()[1:]:
+            s = line.strip()
+            if not s:
+                continue
+            if ring is None:
+                if s == "END":
+                    break
+                ring, hole = [], s.startswith("!")
+            elif s == "END":
+                ring.append(ring[0])
+                if hole and polys:
+                    polys[-1].append(ring)
+                elif not hole:
+                    polys.append([ring])
+                ring = None
+            else:
+                x, y = s.split()[:2]
+                ring.append([float(x), float(y)])
+        gj = {"type": "Feature", "properties": {}, "geometry": {"type": "MultiPolygon", "coordinates": polys}}
+        f.write_text(json.dumps(gj))
+    return f
+
+
+def download_region(progress, rid):
+    r = REGIONS[rid]
+    if rid == "mundo":
+        shutil.rmtree(MAPS / "mundo.tmp", ignore_errors=True)
+    exe = ensure_pmtiles(progress)
+    progress(msg="Procurando a versão mais recente do mapa…")
+    url = latest_build_url()
+    tmp, out = MAPS / f"{rid}.pmtiles.part", MAPS / f"{rid}.pmtiles"
+    if rid == "mundo":
+        cmd = ["curl", "-L", "--fail", "-A", net.USER_AGENT, "-C", "-", "-o", str(tmp), url]  # planeta inteiro, retomável
+    else:
+        cmd = [exe, "extract", url, str(tmp), "--download-threads=16", "--overfetch=0.2"]  # padrão: 4 conexões e 5%: lento
+        try:
+            shape = region_geojson(rid)
+        except OSError as e:
+            log.warning("Contorno de %s indisponível (%s); usando o retângulo", rid, e)
+            shape = None
+        if shape:
+            cmd.append(f"--region={shape}")
+        elif r.get("bbox"):
+            cmd.append(f"--bbox={r['bbox']}")
+        if r.get("maxzoom"):
+            cmd.append(f"--maxzoom={r['maxzoom']}")
+    progress(msg="Baixando… (pode demorar; o progresso aparece abaixo)")
+    p = subprocess.Popen(cmd, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", bufsize=1)
+    for chunk in iter(lambda: p.stderr.readline(), ""):
+        line = re.sub(r"\x1b\[[0-9;]*[A-Za-z]|\r", " ", chunk).strip()
+        if line:
+            progress(msg=line[-120:])
+    if p.wait() != 0:
+        raise RuntimeError("Falha no download do mapa (veja a conexão e o espaço em disco)")
+    os.replace(tmp, out)
+    progress(msg=f"{out.stat().st_size / 1e6:.0f} MB")
+
+
+def installed_maps():
+    return [{"id": f.stem, "name": REGIONS.get(f.stem, {}).get("name", f.stem), "size_mb": round(f.stat().st_size / 1e6),
+             "routing": (ROUTING / f.stem / "config.json").exists()} for f in sorted(MAPS.glob("*.pmtiles"))]
+
+
+# ---------- rotas (Valhalla via pyvalhalla) ----------
+_actors = {}
+
+
+def have_valhalla():
+    try:
+        import valhalla  # noqa
+        return True
+    except ImportError:
+        return False
+
+
+STAGES = ["parsing ways", "parsing relations", "parsing nodes", "constructing edges", "building tiles", "enhancing",
+          "hierarchy", "shortcut", "restriction", "cleaning"]
+STAGE_PT = ["ruas", "relações", "pontos", "ligações", "blocos", "melhorias", "hierarquia", "atalhos", "restrições", "limpeza"]
+
+
+def build_routing(progress, rid, pbf_url=None):
+    import sys
+    import valhalla
+    gf = REGIONS.get(rid, {}).get("geofabrik")
+    if not gf and not pbf_url:
+        raise RuntimeError("Sem dados de rota para esta região")
+    d = ROUTING / rid
+    pbf = ROUTING / f"{rid}.osm.pbf"       # fora da pasta da região: uma tentativa que falhar não baixa tudo de novo
+    shutil.rmtree(d, ignore_errors=True)   # recomeça limpo (uma tentativa anterior pode ter parado no meio)
+    (d / "tiles").mkdir(parents=True)      # o get_config exige que a pasta já exista
+    if not pbf.exists():
+        net.download(pbf_url or f"https://download.geofabrik.de/{gf}-latest.osm.pbf", pbf, progress=progress,
+                     label="Baixando dados de ruas")
+    # tile_extract vazio: usa a pasta de tiles; verbose: mostra o andamento da montagem na tela
+    cfg = valhalla.get_config(tile_extract="", tile_dir=str(d / "tiles"), verbose=True)
+    cfg["mjolnir"]["concurrency"] = max(1, (os.cpu_count() or 2) - 1)   # todos os núcleos menos um: bem mais rápido
+    building = d / "config.building.json"
+    building.write_text(json.dumps(cfg))
+    progress(0, 100, "Montando as rotas…")
+    # o lançador do pyvalhalla procura a si mesmo no PATH: inclui a pasta de scripts do ambiente Python
+    scripts = str(Path(sys.executable).parent)
+    env = dict(os.environ, PATH=scripts + os.pathsep + os.environ.get("PATH", ""))
+    exe = shutil.which("valhalla_build_tiles", path=env["PATH"]) or str(Path(scripts) / f"valhalla_build_tiles{config.EXE}")
+    p = subprocess.Popen([exe, "-c", str(building), str(pbf)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
+    last, cur = "", -1
+    for line in p.stdout:
+        line = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line).strip()
+        if line:
+            last = line
+            low = line.lower()
+            step = next((i for i, k in enumerate(STAGES) if k in low), None)
+            if step is not None and step > cur:  # só avança (algumas linhas citam etapas futuras)
+                cur = step
+                progress(int(100 * step / len(STAGES)), 100, f"Montando as rotas: etapa {step + 1} de {len(STAGES)} ({STAGE_PT[step]})")
+    if p.wait() != 0:
+        raise RuntimeError(f"A montagem das rotas falhou: {last[-160:]}")
+    pbf.unlink(missing_ok=True)
+    progress(100, 100, "Rotas prontas")
+    cfg["logging"]["type"] = ""            # no uso diário, o motor não escreve nada no console
+    (d / "config.json").write_text(json.dumps(cfg))   # só agora a região conta como "com rotas"
+    building.unlink(missing_ok=True)
+    _actors.pop(rid, None)
+    progress(msg="Rotas prontas")
+
+
+def actor_for(lon, lat):
+    import valhalla
+    for rid in [m["id"] for m in installed_maps() if m["routing"]]:
+        if rid not in _actors:
+            _actors[rid] = valhalla.Actor(str(ROUTING / rid / "config.json"))
+        try:
+            _actors[rid].locate({"locations": [{"lat": lat, "lon": lon}]})
+            return _actors[rid]
+        except Exception:
+            continue
+    return None
+
+
+# ---------- busca de lugares ----------
+SEARCH_DB = MAPS / "busca.db"
+_sdb = None
+_index_lock = __import__("threading").Lock()
+
+
+def search_db():
+    global _sdb
+    if _sdb is None:
+        _sdb = geoindex.open_db(str(SEARCH_DB))
+    return _sdb
+
+
+def index_state():
+    """{mapa: nomes indexados}; mapas novos ou trocados não aparecem."""
+    try:
+        rows = search_db().execute("SELECT map, mtime, count FROM indexed").fetchall()
+    except Exception:
+        return {}
+    out = {}
+    for m, mtime, count in rows:
+        f = MAPS / f"{m}.pmtiles"
+        if f.exists() and int(f.stat().st_mtime) == mtime:
+            out[m] = count
+    return out
+
+
+def index_map(progress, mid):
+    with _index_lock:  # um de cada vez: poupa disco e CPU
+        log.info("Busca: indexando o mapa %s…", mid)
+        n = geoindex.build(str(MAPS / f"{mid}.pmtiles"), str(SEARCH_DB), mid, progress)
+        log.info("Busca: mapa %s pronto (%d nomes)", mid, n)
+
+
+def index_missing():
+    have = index_state()
+    for m in installed_maps():
+        if m["id"] not in have and m["id"] != "mundo" and not tasks.get(f"index:{m['id']}").get("state") == "running":
+            tasks.start(f"index:{m['id']}", index_map, m["id"])
+
+
+_ONLINE_PT = {"house": "endereço", "building": "prédio", "residential": "rua", "primary": "avenida", "secondary": "rua",
+              "tertiary": "rua", "road": "rua", "street": "rua", "city": "cidade", "town": "cidade", "village": "vila",
+              "suburb": "bairro", "neighbourhood": "bairro", "postcode": "CEP", "state": "estado", "country": "país"}
+
+
+def _online_tipo(r):
+    t = r.get("type") or r.get("addresstype") or ""
+    if t in _ONLINE_PT:
+        return _ONLINE_PT[t]
+    pt = geoindex.KIND_PT.get(t, "")
+    return pt.split()[0] if pt else ("endereço" if r.get("category") in ("place", "building") else "lugar")
+
+
+def online_search(q, lat=None, lon=None):
+    """Endereços completos (com número) pela internet, no OpenStreetMap (Nominatim). Só quando o usuário busca."""
+    import urllib.parse
+    params = {"q": q, "format": "jsonv2", "limit": 8, "accept-language": "pt-BR", "addressdetails": 1}
+    if lat is not None:
+        params["viewbox"] = f"{lon - 1},{lat + 1},{lon + 1},{lat - 1}"
+    data = json.loads(net.get("https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode(params), timeout=8))
+    out = []
+    for r in data:
+        a = r.get("address", {})
+        near = a.get("city") or a.get("town") or a.get("village") or a.get("municipality") or a.get("state")
+        name = r.get("name") or r["display_name"].split(",")[0]
+        if a.get("road") and a.get("house_number"):
+            name = f"{a['road']}, {a['house_number']}"
+        out.append({"name": name, "tipo": _online_tipo(r), "near": near, "lon": float(r["lon"]),
+                    "lat": float(r["lat"]), "online": True, "full": r.get("display_name"),
+                    "km": round(geoindex.km(lat, lon, float(r["lat"]), float(r["lon"])), 1) if lat is not None else None})
+    return out
+
+
+async def search(request):
+    qp = request.query_params
+    q = qp.get("q", "").strip()[:120]
+    lat = float(qp["lat"]) if qp.get("lat") else None
+    lon = float(qp["lon"]) if qp.get("lon") else None
+    if not q:
+        return JSONResponse({"results": []})
+    c = geoindex.parse_coords(q)
+    if c:  # digitou coordenadas: vai direto
+        return JSONResponse({"results": [{"name": f"{c[0]:.5f}, {c[1]:.5f}", "tipo": "coordenadas", "lat": c[0], "lon": c[1]}]})
+    if qp.get("online") == "1":
+        try:
+            return JSONResponse({"results": await run_in_threadpool(online_search, q, lat, lon)})
+        except Exception as e:
+            return JSONResponse({"results": [], "error": f"Sem acesso à internet agora ({e.__class__.__name__})."})
+    res = await run_in_threadpool(lambda: geoindex.search(search_db(), q, lat, lon)) if SEARCH_DB.exists() else []
+    pending = [m["id"] for m in installed_maps() if m["id"] != "mundo" and m["id"] not in index_state()]
+    return JSONResponse({"results": res, "indexing": pending,
+                         "online_ok": config.load().get("online_search", True)})
+
+
+# ---------- rotas HTTP ----------
+async def regions(request):
+    have = {m["id"]: m for m in installed_maps()}
+    return JSONResponse({
+        "regions": [{"id": k, "name": v["name"], "hint": v.get("hint"), "installed": k in have,
+                     "size_mb": have.get(k, {}).get("size_mb"), "routing": have.get(k, {}).get("routing", False),
+                     "can_route": bool(v.get("geofabrik"))} for k, v in REGIONS.items()],
+        "pmtiles_tool": bool(pmtiles_bin()), "valhalla": have_valhalla(), "vendor": vendor.installed(),
+        "tasks": {k: v for k, v in tasks.all_tasks().items() if k.startswith(("map:", "route:", "vendor", "index:"))},
+        "indexed": index_state(),
+        "free_gb": round(shutil.disk_usage(MAPS).free / 1e9, 1)})
+
+
+async def start_download(request):
+    b = await request.json()
+    rid = b.get("id")
+    if rid not in REGIONS:
+        raise HTTPException(400)
+    with_routes = b.get("routes", True) and bool(REGIONS[rid].get("geofabrik")) and have_valhalla()
+
+    if with_routes:  # rotas baixam e montam ao mesmo tempo que o mapa (antes era um depois do outro)
+        tasks.start(f"route:{rid}", build_routing, rid)
+
+    def job(progress):
+        download_region(progress, rid)
+        if rid != "mundo":  # busca de lugares (cerca de 1 min por região)
+            progress(msg="Mapa pronto; preparando a busca de lugares…")
+            index_map(progress, rid)
+    return JSONResponse({"started": tasks.start(f"map:{rid}", job), "routes": with_routes})
+
+
+async def start_routing(request):
+    rid = (await request.json()).get("id")
+    if rid not in REGIONS or not have_valhalla():
+        from .. import hints
+        raise HTTPException(400, f"Instale com: {hints.pip('pyvalhalla')}")
+    return JSONResponse({"started": tasks.start(f"route:{rid}", build_routing, rid)})
+
+
+async def start_vendor(request):
+    return JSONResponse({"started": tasks.start("vendor", lambda progress: vendor.install(progress))})
+
+
+async def delete_region(request):
+    rid = request.query_params.get("id", "")
+    if rid in REGIONS:
+        (MAPS / f"{rid}.pmtiles").unlink(missing_ok=True)
+        try:
+            geoindex.remove(str(SEARCH_DB), rid)
+        except Exception:
+            log.exception("Busca: falha ao remover o índice de %s", rid)
+        shutil.rmtree(ROUTING / rid, ignore_errors=True)
+        _actors.pop(rid, None)
+    return JSONResponse({"ok": True})
+
+
+async def route(request):
+    b = await request.json()
+    pts = b.get("points", [])
+    if len(pts) < 2:
+        raise HTTPException(400)
+    if not have_valhalla():
+        return JSONResponse({"error": "no_valhalla"}, status_code=501)
+    a = actor_for(pts[0][0], pts[0][1])
+    if not a:
+        return JSONResponse({"error": "no_routing_data"}, status_code=404)
+    req = {"locations": [{"lon": p[0], "lat": p[1]} for p in pts], "costing": b.get("mode", "auto"),
+           "directions_options": {"language": "pt-BR", "units": "kilometers"}}
+    try:
+        res = a.route(req)
+        return JSONResponse(res if isinstance(res, dict) else json.loads(res))
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=422)
+
+
+def info():
+    m = installed_maps()
+    return {"state": "ready" if m else "empty", "maps": [x["id"] for x in m]}
+
+
+def routes():
+    MAPS.mkdir(parents=True, exist_ok=True)
+    vendor.VENDOR.mkdir(parents=True, exist_ok=True)
+    return [Route("/regions", regions), Route("/download", start_download, methods=["POST"]),
+            Route("/routing/build", start_routing, methods=["POST"]), Route("/vendor/install", start_vendor, methods=["POST"]),
+            Route("/delete", delete_region, methods=["POST"]), Route("/route", route, methods=["POST"]),
+            Route("/search", search), *__import__("ssd.modules.custommaps", fromlist=["x"]).routes(),
+            Mount("/tiles", StaticFiles(directory=MAPS)), Mount("/vendor", StaticFiles(directory=vendor.VENDOR))]
+
+
+def startup():
+    # mapas baixados antes da busca existir (ou trocados): indexa em segundo plano, sem pressa
+    import threading
+    threading.Timer(5, index_missing).start()
