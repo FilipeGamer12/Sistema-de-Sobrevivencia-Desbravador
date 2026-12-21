@@ -157,13 +157,45 @@ def have_valhalla():
         return False
 
 
-STAGES = ["parsing ways", "parsing relations", "parsing nodes", "constructing edges", "building tiles", "enhancing",
-          "hierarchy", "shortcut", "restriction", "cleaning"]
-STAGE_PT = ["ruas", "relações", "pontos", "ligações", "blocos", "melhorias", "hierarquia", "atalhos", "restrições", "limpeza"]
+# Etapas do valhalla_build_tiles, reconhecidas pela linha do registro que marca o INÍCIO de cada uma.
+# Antes, "restriction" casava já com "Finished with N simple turn restrictions" (lida junto com as relações, no começo),
+# então a tela pulava para a etapa 9 em segundos e ficava nela durante quase toda a montagem.
+# (começo da mensagem — expressão regular —, nome na tela, onde a etapa começa em % do tempo total — média aproximada de regiões grandes)
+STAGES = [("parsing ways", "lendo as ruas", 0), ("parsing relations", "lendo as relações", 12),
+          ("parsing nodes", "lendo os pontos", 15), ("creating graph edges", "ligando as ruas", 25),
+          (r"building \d+ tiles", "montando os blocos", 32), ("enhancing local graph", "completando os dados", 45),
+          ("hierarchybuilder", "separando vias principais", 60), ("creating shortcuts", "criando atalhos", 70),
+          ("adding complex turn restrictions", "proibições de conversão", 77),
+          ("validating, finishing", "conferindo e gravando os blocos", 82), ("cleaning up temporary", "limpando", 98)]
 
 
-def _build_error(lines):
-    """A última linha da montagem costuma ser só o rastro do lançador em Python; procura a que explica o erro."""
+def stage_of(line):
+    """Índice da etapa que começa nesta linha do registro (ou None)."""
+    low = line.lower()
+    i = low.find("[info] ")
+    if i < 0:   # o lançador repete o comando (com o caminho do arquivo) e avisos citam outras coisas
+        return None
+    msg = low[i + 7:]   # a etapa é o começo da mensagem ("Parsing ways...", "Building 12 tiles with 4 threads...")
+    return next((n for n, (k, _, _) in enumerate(STAGES) if re.match(k, msg)), None)
+
+
+# Códigos de saída de quando o próprio motor quebra (não é erro nos dados): no Windows, 0xC0000409 e 0xC0000005;
+# no Linux, morte por sinal (SIGSEGV/SIGABRT/SIGBUS).
+CRASH_CODES = {3221226505: "0xC0000409", 3221225477: "0xC0000005", -11: "SIGSEGV", -6: "SIGABRT", -7: "SIGBUS"}
+# etapa a partir da qual dá para retomar sem ler o arquivo de ruas de novo (STAGES[4] = montando os blocos)
+RESUME_FROM = 4
+
+
+def build_threads():
+    """Threads para o valhalla_build_tiles. No Windows, o Valhalla 3.9 quebra de vez em quando com muitas threads
+    (testado com 12 núcleos: 3 quebras em 10 com 11 threads na etapa enhance, nenhuma em 11 com 4).
+    Com 4 a montagem da Região Sul levou ~1 min 45 s, quase o mesmo que com 11."""
+    n = max(1, (os.cpu_count() or 2) - 1)
+    return min(n, 4) if config.WINDOWS else n
+
+
+def _build_error(lines, code=None):
+    """Explica a falha em português. As últimas linhas costumam ser só o rastro do lançador em Python."""
     text = "\n".join(lines).lower()
     if "bad_alloc" in text or "memoryerror" in text or "out of memory" in text:
         return "faltou memória (RAM). Feche outros programas ou escolha uma região menor"
@@ -171,35 +203,65 @@ def _build_error(lines):
         return "faltou espaço no disco"
     if any(k in text for k in ("pbf_error", "pbf error", "zlib", "invalid blob", "unexpected end of file")):
         return "o arquivo de ruas baixado estava corrompido"
+    if code in CRASH_CODES:
+        return f"o motor de rotas travou (código {CRASH_CODES[code]})"
     for line in reversed(lines):
         low = line.lower()
-        if any(k in low for k in ("[error]", "exception", "terminate", "what():")) and "calledprocesserror" not in low:
+        if "with args:" in low or "calledprocesserror" in low or "traceback" in low:
+            continue
+        if any(k in low for k in ("[error]", "exception", "terminate", "what():")):
             return line[-160:]
-    return (lines[-1] if lines else "sem detalhes")[-160:]
+    return f"o motor de rotas parou com o código {code}" if code is not None else "sem detalhes"
 
 
-def _run_build(progress, building, pbf):
+def _build_cmd():
+    """Chama o valhalla_build_tiles do pyvalhalla direto (com as DLLs dele no PATH, como faz o lançador em Python):
+    assim o código de saída é o verdadeiro, não o 1 do lançador."""
     import sys
-    # o lançador do pyvalhalla procura a si mesmo no PATH: inclui a pasta de scripts do ambiente Python
+    import valhalla
+    pkg = Path(valhalla.__file__).parent
+    exe = pkg / "bin" / f"valhalla_build_tiles{config.EXE}"
     scripts = str(Path(sys.executable).parent)
-    env = dict(os.environ, PATH=scripts + os.pathsep + os.environ.get("PATH", ""))
-    exe = shutil.which("valhalla_build_tiles", path=env["PATH"]) or str(Path(scripts) / f"valhalla_build_tiles{config.EXE}")
-    p = subprocess.Popen([exe, "-c", str(building), str(pbf)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    path = os.environ.get("PATH", "")
+    if config.WINDOWS:
+        path = str(pkg.parent / "pyvalhalla.libs") + os.pathsep + path
+    env = dict(os.environ, PATH=scripts + os.pathsep + path)
+    if not exe.exists():   # pyvalhalla diferente: usa o lançador
+        exe = shutil.which("valhalla_build_tiles", path=env["PATH"]) or str(Path(scripts) / f"valhalla_build_tiles{config.EXE}")
+    return str(exe), env
+
+
+def _run_build(progress, building, pbf, start=None, end=None):
+    """Roda a montagem. Devolve (erro ou None, código de saída, última etapa vista)."""
+    exe, env = _build_cmd()
+    cmd = [exe, "-c", str(building)] + (["-s", start] if start else []) + (["-e", end] if end else []) + [str(pbf)]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
-    tail, cur = [], -1
+    tail, cur = [], RESUME_FROM - 1 if start else -1
     for line in p.stdout:
         line = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line).strip()
         if line:
             tail = (tail + [line])[-40:]
-            low = line.lower()
-            step = next((i for i, k in enumerate(STAGES) if k in low), None)
-            if step is not None and step > cur:  # só avança (algumas linhas citam etapas futuras)
+            step = stage_of(line)
+            if step is not None and step > cur:  # só avança
                 cur = step
-                progress(int(100 * step / len(STAGES)), 100, f"Montando as rotas: etapa {step + 1} de {len(STAGES)} ({STAGE_PT[step]})")
-    if p.wait() == 0:
-        return None
-    log.error("Rotas: valhalla_build_tiles saiu com %s. Últimas linhas:\n%s", p.returncode, "\n".join(tail))
-    return _build_error(tail)
+                _, name, pct = STAGES[step]
+                progress(pct, 100, f"Montando as rotas: etapa {step + 1} de {len(STAGES)} ({name})")
+    code = p.wait()
+    if code == 0:
+        return None, 0, cur
+    m = re.search(r"exit status (-?\d+)|died with <signals\.(sig\w+)", "\n".join(tail).lower())
+    if m:   # passou pelo lançador em Python: o código verdadeiro está na mensagem dele
+        code = int(m.group(1)) if m.group(1) else {"sigsegv": -11, "sigabrt": -6, "sigbus": -7}.get(m.group(2), code)
+    log.error("Rotas: valhalla_build_tiles saiu com %s. Últimas linhas:\n%s", code, "\n".join(tail))
+    return _build_error(tail, code), code, cur
+
+
+def _clear_levels(tiles):
+    """Apaga os blocos já gravados (pastas 0, 1, 2…), mas mantém os arquivos temporários *.bin da leitura das ruas."""
+    for sub in tiles.iterdir():
+        if sub.is_dir():
+            shutil.rmtree(sub, ignore_errors=True)
 
 
 def build_routing(progress, rid, pbf_url=None):
@@ -208,37 +270,54 @@ def build_routing(progress, rid, pbf_url=None):
     if not gf and not pbf_url:
         raise RuntimeError("Sem dados de rota para esta região")
     d = ROUTING / rid
+    work = ROUTING / f"{rid}.montando"     # monta ao lado: se falhar, as rotas que já existiam continuam valendo
     pbf = ROUTING / f"{rid}.osm.pbf"       # fora da pasta da região: uma tentativa que falhar não baixa tudo de novo
     url = pbf_url or f"https://download.geofabrik.de/{gf}-latest.osm.pbf"
-    _actors.pop(rid, None)                 # solta os dados antigos antes de apagar a pasta
     for attempt in range(2):
-        shutil.rmtree(d, ignore_errors=True)   # recomeça limpo (uma tentativa anterior pode ter parado no meio)
-        (d / "tiles").mkdir(parents=True)      # o get_config exige que a pasta já exista
+        shutil.rmtree(work, ignore_errors=True)   # recomeça limpo (uma tentativa anterior pode ter parado no meio)
+        (work / "tiles").mkdir(parents=True)      # o get_config exige que a pasta já exista
         reused = pbf.exists()
         if not reused:
             net.download(url, pbf, progress=progress, label="Baixando dados de ruas")
         # tile_extract vazio: usa a pasta de tiles; verbose: mostra o andamento da montagem na tela
-        cfg = valhalla.get_config(tile_extract="", tile_dir=str(d / "tiles"), verbose=True)
-        cfg["mjolnir"]["concurrency"] = max(1, (os.cpu_count() or 2) - 1)   # todos os núcleos menos um: bem mais rápido
-        building = d / "config.building.json"
+        cfg = valhalla.get_config(tile_extract="", tile_dir=str(work / "tiles"), verbose=True)
+        cfg["mjolnir"]["concurrency"] = build_threads()
+        building = work / "config.building.json"
         building.write_text(json.dumps(cfg))
         progress(0, 100, "Montando as rotas…")
-        err = _run_build(progress, building, pbf)
+        err, code, stage = _run_build(progress, building, pbf)
+        if err and code in CRASH_CODES:
+            # o motor quebrou sozinho (acontece com várias threads): tenta de novo com uma só, retomando dos blocos
+            # se a leitura das ruas já tinha terminado
+            log.warning("Rotas: o motor quebrou (%s) na etapa %s; tentando de novo com 1 thread", CRASH_CODES[code], stage + 1)
+            progress(msg="O motor de rotas travou; tentando de novo com uma thread só (mais devagar)…")
+            cfg["mjolnir"]["concurrency"] = 1
+            building.write_text(json.dumps(cfg))
+            resume = stage >= RESUME_FROM
+            if resume:
+                _clear_levels(work / "tiles")
+            else:
+                shutil.rmtree(work / "tiles", ignore_errors=True); (work / "tiles").mkdir()
+            err, code, stage = _run_build(progress, building, pbf, start="build" if resume else None)
         if not err:
             break
-        shutil.rmtree(d, ignore_errors=True)   # não deixa meia montagem para trás
+        shutil.rmtree(work, ignore_errors=True)   # não deixa meia montagem para trás
         if "corrompido" in err:
             pbf.unlink(missing_ok=True)        # senão toda nova tentativa falharia com o mesmo arquivo estragado
             if reused and attempt == 0:
                 progress(msg="O arquivo de ruas guardado estava estragado; baixando de novo…")
                 continue
         raise RuntimeError(f"A montagem das rotas falhou: {err}")
+    # troca a montagem antiga pela nova só agora que deu certo
+    _actors.pop(rid, None)                 # solta os dados antigos antes de apagar a pasta
+    shutil.rmtree(d, ignore_errors=True)
+    work.rename(d)
     pbf.unlink(missing_ok=True)
     progress(100, 100, "Rotas prontas")
     cfg["logging"]["type"] = ""            # no uso diário, o motor não escreve nada no console
+    cfg["mjolnir"]["tile_dir"] = str(d / "tiles")
     (d / "config.json").write_text(json.dumps(cfg))   # só agora a região conta como "com rotas"
-    building.unlink(missing_ok=True)
-    _actors.pop(rid, None)
+    (d / "config.building.json").unlink(missing_ok=True)
     progress(msg="Rotas prontas")
 
 
@@ -407,7 +486,7 @@ async def regions(request):
         "pmtiles_tool": bool(pmtiles_bin()), "valhalla": have_valhalla(), "vendor": vendor.installed(),
         "tasks": {k: v for k, v in tasks.all_tasks().items() if k.startswith(("map:", "route:", "vendor", "index:"))},
         "indexed": index_state(),
-        "free_gb": round(shutil.disk_usage(MAPS).free / 1e9, 1)})
+        "free_gb": round(shutil.disk_usage(MAPS).free / 1e9, 1), "now": __import__("time").time()})
 
 
 async def start_download(request):
@@ -448,8 +527,9 @@ async def delete_region(request):
             geoindex.remove(str(SEARCH_DB), rid)
         except Exception:
             log.exception("Busca: falha ao remover o índice de %s", rid)
-        shutil.rmtree(ROUTING / rid, ignore_errors=True)
         _actors.pop(rid, None)
+        shutil.rmtree(ROUTING / rid, ignore_errors=True)
+        shutil.rmtree(ROUTING / f"{rid}.montando", ignore_errors=True)
     return JSONResponse({"ok": True})
 
 

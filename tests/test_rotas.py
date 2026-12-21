@@ -107,3 +107,60 @@ def test_montagem_e_rota_de_verdade(tmp_path, monkeypatch):
     res = a.route({"locations": [{"lon": -49.2995, "lat": -25.4495}, {"lon": -49.292, "lat": -25.442}], "costing": "auto"})
     res = res if isinstance(res, dict) else json.loads(res)
     assert res["trip"]["summary"]["length"] > 0.5
+
+
+def test_etapas_da_montagem_na_ordem_certa():
+    # linhas reais do valhalla_build_tiles; antes a etapa 9 ("restrições") aparecia já na leitura das relações
+    log = ["[INFO] Running /x/valhalla_build_tiles with args: ['-c', 'config.building.json', 'sul.osm.pbf']...",
+           "2026-01-01 10:00:00.1 [INFO] Running valhalla_build_tiles with 3 thread(s).",
+           "2026-01-01 10:00:00.2 [INFO] Parsing ways...", "2026-01-01 10:00:01 [INFO] Parsing relations...",
+           "2026-01-01 10:00:01 [INFO] Finished with 121 simple turn restrictions", "2026-01-01 10:00:02 [INFO] Parsing nodes...",
+           "2026-01-01 10:00:03 [INFO] Creating graph edges from ways...", "2026-01-01 10:00:03 [INFO] Building edge shapes from 98175 way nodes...",
+           "2026-01-01 10:00:04 [INFO] Building 12 tiles with 3 threads...", "2026-01-01 10:00:05 [INFO] Enhancing local graph...",
+           "2026-01-01 10:00:06 [INFO] HierarchyBuilder", "2026-01-01 10:00:07 [INFO] Creating shortcuts on level 1",
+           "2026-01-01 10:00:08 [INFO] Adding complex turn restrictions at level 2",
+           "2026-01-01 10:00:09 [INFO] Validating, finishing and binning tiles...",
+           "2026-01-01 10:00:10 [INFO] Cleaning up temporary *.bin files within /x/tiles/"]
+    steps = [s for s in map(maps.stage_of, log) if s is not None]
+    assert steps == list(range(len(maps.STAGES)))
+    assert [p for _, _, p in maps.STAGES] == sorted(p for _, _, p in maps.STAGES)
+
+
+def test_motor_que_quebra_tenta_de_novo_com_uma_thread(tmp_path, monkeypatch):
+    """No Windows o Valhalla às vezes quebra (0xC0000409) com muitas threads: tenta de novo com 1, retomando dos blocos,
+    e as rotas que já existiam não se perdem se tudo falhar."""
+    pytest.importorskip("valhalla")
+    pytest.importorskip("osmium")
+    monkeypatch.setattr(maps, "ROUTING", tmp_path / "routing")
+    monkeypatch.setattr(maps, "MAPS", tmp_path / "maps")
+    monkeypatch.setattr(maps, "_actors", {})
+    maps.ROUTING.mkdir(); maps.MAPS.mkdir()
+    _grade(maps.ROUTING / "sul.osm.pbf", -49.30, -25.45)
+    (maps.MAPS / "sul.pmtiles").write_bytes(b"x")
+    real, calls = maps._run_build, []
+
+    def flaky(progress, building, pbf, start=None, end=None):
+        calls.append((start, json.loads(building.read_text())["mjolnir"]["concurrency"]))
+        if len(calls) == 1:   # primeira vez: monta só até "enhance" e "quebra" como no Windows
+            real(progress, building, pbf, end="enhance")
+            return "o motor de rotas travou (código 0xC0000409)", 3221226505, 5
+        return real(progress, building, pbf, start, end)
+    monkeypatch.setattr(maps, "_run_build", flaky)
+    maps.build_routing(lambda *a, **k: None, "sul")
+    assert calls[1] == ("build", 1)
+    assert [m["routing"] for m in maps.installed_maps()] == [True] and not (maps.ROUTING / "sul.montando").exists()
+    a, err = maps.actor_for([[-49.2995, -25.4495], [-49.292, -25.442]])
+    assert err is None
+
+    # nova montagem que falha de vez: a anterior continua lá
+    _grade(maps.ROUTING / "sul.osm.pbf", -49.30, -25.45)
+    monkeypatch.setattr(maps, "_run_build", lambda *a, **k: ("o motor de rotas travou (código 0xC0000409)", 3221226505, 5))
+    with pytest.raises(RuntimeError, match="travou"):
+        maps.build_routing(lambda *a, **k: None, "sul")
+    assert maps.installed_maps()[0]["routing"] and (maps.ROUTING / "sul" / "tiles").is_dir()
+
+
+def test_codigo_de_saida_vira_mensagem():
+    assert "0xC0000409" in maps._build_error(["[INFO] Enhancing local graph...", "Traceback (most recent call last):",
+                                              "[INFO] Running x.exe with args: ['-c', 'a.json']..."], 3221226505)
+    assert maps.build_threads() >= 1

@@ -9,12 +9,14 @@ async function guides(arg) {
     <div class="split"><aside><input type="search" id="q" placeholder="${t('guides.search')}" aria-label="${t('guides.search')}" style="width:100%;margin-bottom:.75rem">
     <nav class="cats" id="cats"></nav>
     <details class="imp"><summary>${t('guides.import')}</summary><p class="muted">${t('guides.import_help')}</p>
-    <input type="text" id="ptitle" value="The Book" aria-label="${t('guides.import_title')}" style="width:100%;margin-bottom:.4rem">
+    <input type="text" id="ptitle" placeholder="${t('guides.import_name')}" aria-label="${t('guides.import_title')}" maxlength="80" style="width:100%;margin-bottom:.4rem">
     <input type="file" id="pfile" accept="application/pdf" aria-label="PDF"><p class="muted" id="pstat"></p></details></aside><section id="pane"></section></div>`;
   const drawCats = () => $('#cats').innerHTML = cats.map(c => `<a href="#/guias" data-cat="${esc(c.id)}" class="${c.id === cur ? 'on' : ''}">${t('cat.' + c.id)}<span class="muted">${c.count}</span></a>`).join('');
   drawCats();
   $('#pfile').onchange = async e => {
-    const f = e.target.files[0]; if (!f) return; $('#pstat').textContent = t('guides.uploading');
+    const f = e.target.files[0]; if (!f) return;
+    if (!$('#ptitle').value.trim()) { e.target.value = ''; $('#pstat').textContent = t('guides.import_need_name'); $('#ptitle').focus(); return; }
+    $('#pstat').textContent = t('guides.uploading');
     try {
       const r = await fetch('/api/guides/import', { method: 'POST', headers: { 'X-Title': encodeURIComponent($('#ptitle').value) }, body: f });
       if (!r.ok) throw new Error(await r.text());

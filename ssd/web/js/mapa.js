@@ -363,6 +363,7 @@ async function mapView(arg) {
 }
 
 async function mapManager(st) {
+  const fmtAge = s => s < 60 ? Math.round(s) + ' s' : s < 3600 ? Math.round(s / 60) + ' min' : Math.floor(s / 3600) + ' h ' + Math.round(s % 3600 / 60) + ' min';
   const draw = st => {
     const running = Object.values(st.tasks).some(x => x.state === 'running');
     view().innerHTML = `<h1>${t('map.manage')}</h1><p class="sub">${t('map.manage_help')} <span class="pill">${st.free_gb} GB ${t('free')}</span></p>
@@ -371,7 +372,7 @@ async function mapManager(st) {
       return `<div class="region"><div class="grow"><b>${esc(r.name)}</b> ${r.hint ? `<span class="muted">${esc(r.hint)}</span>` : ''}
         ${r.installed ? `<span class="pill">${mb(r.size_mb)}</span> ${r.routing ? `<span class="pill">${t('map.routes_on')}</span>` : ''}` : (r.can_route && st.valhalla ? `<span class="pill">${t('map.with_routes')}</span>` : '')}
         ${k.state === 'running' ? `<br><progress ${k.total ? `value="${k.done}" max="${k.total}"` : ''}></progress><span class="muted">${esc(k.msg)}</span>` : ''}${k.state === 'error' ? `<br><span class="note">${esc(k.msg)}</span>` : ''}
-        ${kr.state === 'running' ? `<br><progress ${kr.total ? `value="${kr.done}" max="${kr.total}"` : ''}></progress><span class="muted">${esc(kr.msg)}</span>` : ''}${kr.state === 'error' ? `<br><span class="note">${esc(kr.msg)}</span>` : ''}</div>
+        ${kr.state === 'running' ? `<br><progress ${kr.total ? `value="${kr.done}" max="${kr.total}"` : ''}></progress><span class="muted">${esc(kr.msg)}${kr.started && st.now ? ` · ${t('map.ha')} ${fmtAge(st.now - kr.started)}` : ''}</span>` : ''}${kr.state === 'error' ? `<br><span class="note">${esc(kr.msg)}</span>` : ''}</div>
         ${r.installed ? `${r.can_route && st.valhalla && !r.routing ? `<button class="btn" data-r="${r.id}" ${running ? 'disabled' : ''}>${t('map.build_routes')}</button>` : ''}<button class="btn danger" data-d="${r.id}">${t('remove')}</button>`
           : `<button class="btn primary" data-dl="${r.id}" ${running ? 'disabled' : ''}>${t('download')}</button>`}</div>`; }).join('')}
     ${st.valhalla ? '' : `<p class="note">${t('map.no_valhalla')}</p>`}
@@ -391,7 +392,14 @@ async function mapManager(st) {
   };
   const vTask = k => k?.state === 'running' ? `<br><progress></progress> ${esc(k.msg)}` : k?.state === 'error' ? `<br>${esc(k.msg)}` : '';
   const poll = async () => draw(await api('maps/regions'));
-  draw(st); later(async () => { const s = await api('maps/regions'); if (Object.values(s.tasks).some(x => x.state === 'running') || Object.keys(s.tasks).length !== Object.keys(st.tasks).length) { st = s; if (!document.activeElement || document.activeElement === document.body) draw(s); } }, 2000);
+  // Redesenha enquanto algo roda e sempre que uma tarefa muda (terminou, deu erro, mudou de etapa).
+  // Só espera quando a pessoa está digitando num campo desta tela; aí tenta de novo no próximo ciclo
+  // (antes, o estado novo era guardado mesmo sem redesenhar e, com o foco em qualquer botão ou link, a tela
+  // ficava parada na última etapa para sempre, mesmo com as rotas prontas).
+  const sig = s => JSON.stringify(Object.entries(s.tasks).map(([k, v]) => [k, v.state, v.msg, v.done]));
+  const typing = () => { const a = document.activeElement; return a && view().contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
+  draw(st); later(async () => { const s = await api('maps/regions'); const busy = Object.values(s.tasks).some(x => x.state === 'running');
+    if ((busy || sig(s) !== sig(st)) && !typing()) { st = s; draw(s); } }, 2000);
 }
 
 /* ---------- mapas personalizados (PDF ou imagem): ver em tela cheia ou posicionar sobre o mapa ---------- */

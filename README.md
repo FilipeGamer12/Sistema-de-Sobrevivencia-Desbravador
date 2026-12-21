@@ -57,7 +57,7 @@ Pela interface: **Guias → Importar livro em PDF**. Ou pelo terminal:
 ssd import-pdf "/caminho/The Book.pdf" --name the-book --title "The Book"
 ```
 
-Cada página do PDF é exibida como está no livro (categoria "O Livro"), com botões Anterior/Próxima. O texto das páginas fica só no índice de busca e no assistente. O visualizador (pdf.js) é baixado uma vez junto com os componentes do mapa.
+Cada página do PDF é exibida como está no livro (seção "Biblioteca importada"), com botões Anterior/Próxima. O texto das páginas fica só no índice de busca e no assistente. O visualizador (pdf.js) é baixado uma vez junto com os componentes do mapa.
 Se o livro é em inglês: busque com termos em inglês (ex.: *soap*, *water*); o assistente responde em português.
 
 ## Busca no mapa, registro e desinstalação
