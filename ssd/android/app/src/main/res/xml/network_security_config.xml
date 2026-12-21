@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- O S.S.D. roda na rede local, sem internet: aceita http:// (porta 8765).
+     O certificado https (porta 8443) é autoassinado e é aceito no código, só para o servidor salvo. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

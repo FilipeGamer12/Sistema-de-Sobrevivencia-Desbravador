@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="azul">#0B2A5B</color>
+    <color name="fundo">#0B2A5B</color>
+    <color name="texto">#FFFFFF</color>
+    <color name="texto_fraco">#C8D3E6</color>
+    <color name="erro">#FFB4A9</color>
+</resources>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">S.S.D.</string>
+    <string name="setup_title">Conectar ao S.S.D.</string>
+    <string name="setup_help">Digite o IP do computador onde o S.S.D. está rodando. Ele aparece na tela do computador, por exemplo: https://192.168.1.45:8443. O celular precisa estar na mesma rede Wi-Fi.</string>
+    <string name="setup_hint">192.168.1.45</string>
+    <string name="setup_connect">Conectar</string>
+    <string name="setup_connecting">Conectando a %1$s…</string>
+    <string name="setup_empty">Digite o IP do servidor.</string>
+    <string name="setup_invalid">IP inválido. Exemplo: 192.168.1.45 ou 192.168.1.45:8443</string>
+    <string name="setup_failed">Não consegui conectar a %1$s. Confira se o S.S.D. está aberto no computador e se o celular está na mesma rede Wi-Fi.</string>
+    <string name="setup_lost">A conexão com %1$s caiu. Confira a rede e tente de novo.</string>
+    <string name="setup_ports">Sem porta, o app tenta https na 8443 (libera o GPS) e depois http na 8765.</string>
+    <string name="exit_title">S.S.D.</string>
+    <string name="exit_change">Trocar servidor</string>
+    <string name="exit_quit">Sair</string>
+    <string name="exit_cancel">Cancelar</string>
+    <string name="no_app">Nenhum app para abrir este link.</string>
+</resources>
