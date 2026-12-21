@@ -13,7 +13,8 @@ App Android que abre a interface web do S.S.D. que roda no computador. Não copi
 - O endereço que funcionou fica salvo; nas próximas aberturas o app entra direto.
 - O certificado https do S.S.D. é autoassinado (não há internet para pedir um oficial). O app aceita esse
   certificado **só para o servidor salvo**; qualquer outro site com certificado inválido continua bloqueado.
-- **Voltar** navega para a tela anterior. Na primeira tela, aparece a opção **Trocar servidor** ou **Sair**.
+- **Desconectar** (último item do menu ☰): esquece o servidor salvo e volta para a tela que pede o IP.
+- **Voltar** navega para a tela anterior. Na primeira tela, aparece a opção **Trocar servidor**, **Desconectar** ou **Sair**.
 - Links para fora do S.S.D. (sites, telefone de emergência) abrem no app certo do celular.
 - O Mapa pede a permissão de localização do Android na primeira vez que precisar.
 

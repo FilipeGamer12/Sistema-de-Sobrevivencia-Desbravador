@@ -15,5 +15,8 @@
     <string name="exit_change">Trocar servidor</string>
     <string name="exit_quit">Sair</string>
     <string name="exit_cancel">Cancelar</string>
+    <string name="disc_title">Desconectar?</string>
+    <string name="disc_msg">O app vai esquecer o servidor %1$s e voltar para a tela que pede o IP.</string>
+    <string name="disc_ok">Desconectar</string>
     <string name="no_app">Nenhum app para abrir este link.</string>
 </resources>

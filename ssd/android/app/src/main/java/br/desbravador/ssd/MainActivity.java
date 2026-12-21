@@ -66,6 +66,7 @@ public class MainActivity extends Activity {
     private String base;            // ex.: https://192.168.1.45:8443/
     private String host;            // ex.: 192.168.1.45 (o único servidor cujo certificado aceitamos)
     private String digitado = "";
+    private boolean limparHistorico;
 
     private GeolocationPermissions.Callback gpsPendente;
     private String gpsOrigem;
@@ -151,8 +152,15 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageFinished(WebView v, String url) {
+                if (limparHistorico) { v.clearHistory(); limparHistorico = false; } // "voltar" não cai na página vazia
+                if (base != null && url != null && url.startsWith(base)) v.evaluateJavascript(BOTAO_DESCONECTAR, null);
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
                 Uri u = req.getUrl();
+                if (ESQUEMA_APP.equals(u.getScheme())) { perguntarDesconectar(); return true; }
                 Uri b = base == null ? null : Uri.parse(base);
                 if (b != null && b.getHost() != null && b.getHost().equalsIgnoreCase(u.getHost())
                         && b.getPort() == u.getPort()) {
@@ -194,6 +202,41 @@ public class MainActivity extends Activity {
         web.setDownloadListener((url, agente, disp, tipo, tamanho) -> abrirFora(Uri.parse(url)));
     }
 
+    /** Endereço especial que o botão "Desconectar" do menu abre; o app intercepta e não sai para a rede. */
+    private static final String ESQUEMA_APP = "ssd-app";
+
+    /**
+     * Põe "Desconectar" no fim do menu lateral da interface web (#rail). O menu é redesenhado pela página
+     * a cada troca de tela, então um observador recoloca o item sempre que ele some.
+     */
+    private static final String BOTAO_DESCONECTAR = "(function(){if(window.__ssdApp)return;window.__ssdApp=1;"
+            + "var r=document.getElementById('rail');if(!r)return;"
+            + "function add(){if(r.querySelector('.ssd-app-sair'))return;var a=document.createElement('a');"
+            + "a.href='" + ESQUEMA_APP + "://desconectar';a.className='ssd-app-sair';a.title='Desconectar';"
+            + "a.innerHTML='<i class=\"ic\" aria-hidden=\"true\">\u23CF</i><span>Desconectar</span>';r.appendChild(a);}"
+            + "add();new MutationObserver(add).observe(r,{childList:true});})();";
+
+    private void perguntarDesconectar() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.disc_title)
+                .setMessage(getString(R.string.disc_msg, digitado))
+                .setPositiveButton(R.string.disc_ok, (d, i) -> desconectar())
+                .setNegativeButton(R.string.exit_cancel, null)
+                .show();
+    }
+
+    /** Esquece o servidor salvo e volta para a tela que pede o IP. */
+    private void desconectar() {
+        prefs.edit().remove(CHAVE_BASE).remove(CHAVE_DIGITADO).apply();
+        base = null;
+        host = null;
+        digitado = "";
+        mostrarTelaIp(null);
+        web.loadUrl("about:blank");
+        web.clearHistory();
+        campoIp.setText("");
+    }
+
     private void conectarDigitado() {
         String texto = campoIp.getText().toString().trim();
         if (texto.isEmpty()) { mostrarTelaIp(getString(R.string.setup_empty)); return; }
@@ -233,7 +276,7 @@ public class MainActivity extends Activity {
         botao.setEnabled(true);
         telaIp.setVisibility(View.GONE);
         web.setVisibility(View.VISIBLE);
-        web.clearHistory();
+        limparHistorico = true;
         web.loadUrl(endereco);
     }
 
@@ -296,8 +339,10 @@ public class MainActivity extends Activity {
         if (web.canGoBack()) { web.goBack(); return; }
         new AlertDialog.Builder(this)
                 .setTitle(R.string.exit_title)
-                .setItems(new CharSequence[]{getString(R.string.exit_change), getString(R.string.exit_quit)}, (d, i) -> {
+                .setItems(new CharSequence[]{getString(R.string.exit_change), getString(R.string.disc_ok),
+                        getString(R.string.exit_quit)}, (d, i) -> {
                     if (i == 0) { campoIp.setText(digitado); mostrarTelaIp(null); }
+                    else if (i == 1) perguntarDesconectar();
                     else finish();
                 })
                 .setNegativeButton(R.string.exit_cancel, null)
