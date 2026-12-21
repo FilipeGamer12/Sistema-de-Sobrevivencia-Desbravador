@@ -412,6 +412,19 @@ input.grow { min-width: 0; }
 .sky-wrap { display: flex; justify-content: center; margin: .5rem 0; }
 #sky { touch-action: manipulation; border-radius: 50%; cursor: crosshair; max-width: none; flex: none; }
 .sky-ctl { max-width: 640px; margin: 0 auto; }
+/* céu: modo imersivo (tela cheia, só os botões necessários) */
+.sky-im { position: fixed; inset: 0; z-index: 1000; background: #000; color: #fff; overflow: hidden; }
+.sky-im video, .sky-im canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sky-im video { object-fit: cover; }
+.sky-im canvas { touch-action: none; }
+.sky-im-top, .sky-im-bot { position: absolute; left: 0; right: 0; display: flex; gap: .5rem; align-items: center; padding: max(.6rem, env(safe-area-inset-top)) .75rem .6rem; pointer-events: none; }
+.sky-im-top { top: 0; } .sky-im-bot { bottom: 0; flex-direction: column; align-items: stretch; padding-bottom: max(.75rem, env(safe-area-inset-bottom)); }
+.sky-im-top > *, .sky-im-bot > * { pointer-events: auto; }
+.sky-im .btn { background: rgba(0,0,0,.55); color: #fff; border-color: rgba(255,255,255,.35); backdrop-filter: blur(4px); }
+.sky-im .btn[aria-pressed=true] { border-color: #f2b705; }
+.sky-im-bot .row { justify-content: flex-end; } .sky-im-bot .row .btn { min-width: 3rem; font-size: 1.2rem; }
+.sky-im-info { margin: 0; padding: .4rem .6rem; background: rgba(0,0,0,.55); border-radius: 8px; font-size: .9rem; align-self: flex-start; }
+.sky-im.red { filter: none; } .sky-im.red .btn, .sky-im.red .sky-im-info { color: #ff7a60; border-color: rgba(255,90,74,.4); }
 .sky-ctl input[type=range] { width: 100%; margin: .5rem 0; }
 #skred[aria-pressed=true], #skcmp[aria-pressed=true] { outline: 2px solid #c8102e; }
 /* modo noturno: tudo em vermelho escuro, para não ofuscar a visão no escuro */

@@ -15,13 +15,15 @@ Kit offline em Python com interface web (janela própria via pywebview, ou qualq
 | Assistente | LFM2 350M / LFM2.5 1.2B / LFM2.5 2.6B, escolhido em Ajustes; lê guias, livros, Wikipédia e MDA Wiki salvos | 0,25 a 1,6 GB |
 | Rede | sala de chat local, malha Reticulum (Wi-Fi, cabo, LoRa/BT via RNode), internet compartilhada e sincronização entre estações | já incluso |
 | MDA Wiki | páginas do mda.wiki.br: online quando há internet; cada página aberta fica salva para ler offline | conforme o uso |
-| Céu noturno | estrelas, constelações, Cruzeiro do Sul, Lua e planetas calculados no próprio aparelho | já incluso |
+| Céu noturno | estrelas, constelações, Cruzeiro do Sul, Lua e planetas calculados no próprio aparelho; bússola e modo imersivo (céu desenhado ou câmera) | já incluso |
 | App Android | abre o S.S.D. do computador no celular, com GPS (pasta `ssd/android`) | gerar o APK |
 
 ## Funções em destaque
 
 - **Rotas offline**: ao baixar a região do mapa, o S.S.D. monta também as rotas (a pé, de carro, de bicicleta). A montagem mostra cada etapa com o progresso e, se o motor de rotas falhar no meio, retoma da etapa dos blocos, sem ler o arquivo de ruas de novo.
 - **Céu noturno**: mapa do céu para o lugar e a hora atuais (ou escolhidos), com constelações, Cruzeiro do Sul, Lua e planetas. Tudo é calculado no aparelho, sem internet.
+  - **Girar com a bússola**: com o celular deitado, o mapa funciona como uma bússola (N, L, S e O apontam para as direções reais); em pé, na sua frente, o que está embaixo no mapa fica à sua frente.
+  - **Modo imersivo** (botão ao lado do Modo noturno): tela cheia; aponte o celular para qualquer direção e veja as estrelas, constelações, planetas, Lua e Sol daquela direção, com o horizonte e o chão. Dois fundos: **céu desenhado** (só os sensores de movimento; de dia ele mostra o céu como se fosse noite) e **câmera** (a imagem da câmera de trás por baixo das estrelas; ajuste o encaixe com − e +). A câmera só é pedida ao escolher esse fundo e precisa do endereço https (ou do app Android 0.2+). No computador, arraste para olhar em volta.
 - **Internet compartilhada**: em Rede, o computador pode criar uma rede Wi-Fi (hotspot), com nome e senha escolhidos na própria tela. Os celulares entram nela para usar o S.S.D. e, se o computador tiver internet, a internet também. A senha só aparece no próprio computador.
 - **Sincronização entre estações**: em Rede → Sincronizar estações, um S.S.D. compara o que tem com outro da mesma rede e copia o que falta (mapas, Wikipédia, mapas próprios e páginas da MDA Wiki), sem internet. Cada estação escolhe se deixa as outras copiarem dela.
 - **MDA Wiki**: lê as páginas do mda.wiki.br. Com internet, abre a versão atual; cada página aberta fica salva e pode ser lida (e consultada pelo assistente) offline.

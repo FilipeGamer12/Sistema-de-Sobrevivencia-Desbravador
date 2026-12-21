@@ -9,7 +9,7 @@ async function skyView() {
   let pos = { lat: -15.79, lon: -47.88, src: t('sky.brasilia_posicao_padrao') };
   try { const g = await api('gps/status'); if (g.fix) pos = { lat: g.fix.lat, lon: g.fix.lon, src: t('sky.sua_posicao') }; } catch {}
   const night = store.get('ceu.red', false);
-  view().innerHTML = `<div class="row"><h1 class="grow">${t('nav.sky')}</h1><button class="btn" id="skred" aria-pressed="${night}">🔴 ${t('sky.modo_noturno')}</button></div>
+  view().innerHTML = `<div class="row"><h1 class="grow">${t('nav.sky')}</h1><button class="btn" id="skim">🌌 ${t('sky.im_modo_imersivo')}</button><button class="btn" id="skred" aria-pressed="${night}">🔴 ${t('sky.modo_noturno')}</button></div>
     <p class="sub">${t('sky.ceu_agora_calculado')}</p>
     <div class="sky-wrap"><canvas id="sky" aria-label="${t('sky.mapa_ceu')}"></canvas></div>
     <div class="sky-ctl">
@@ -23,7 +23,7 @@ async function skyView() {
       <p><b>${t('sky.outras_dicas')}</b> ${t('sky.tres_marias_cinturao')}</p></div>
     <p class="muted">${t('sky.estrelas_constelacoes_celestial')}</p>`;
   const cv = $('#sky'), ctx = cv.getContext('2d');
-  let offset = 0, face = pos.lat < 0 ? 180 : 0, compass = null, hits = [], last = null;
+  let offset = 0, face = pos.lat < 0 ? 180 : 0, compass = null, flat = false, hits = [], last = null;
   $('#skpos').innerHTML = `${t('sky.calculado_para', { 0: esc(pos.src), 1: pos.lat.toFixed(2), 2: pos.lon.toFixed(2) })} ${pos.src.startsWith('Bras') ? '<a href="#/mapa">' + t('sky.defina_sua_posicao') + '</a> ' + t('sky.para_ceu_ficar') + '' : ''}`;
   const pal = red => red ? { bg: '#120000', ring: '#3a0a0a', star: '#ff5a4a', line: 'rgba(255,70,60,.35)', text: '#d04030', guide: '#ff7a3a', sun: '#ff6a3a', moon: '#ff8a70' }
     : { bg: '#071224', ring: '#24344f', star: '#fff', line: 'rgba(120,170,255,.4)', text: '#9db4d8', guide: '#f2b705', sun: '#ffd34d', moon: '#f4f1e4' };
@@ -37,10 +37,14 @@ async function skyView() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const date = new Date(Date.now() + offset * 60000), st = Ceu.lst(date, pos.lon), c = W / 2, Rr = c - 22;
     const rot = compass ?? face;
+    // celular deitado com a bússola: vista "de cima", como uma bússola: a frente fica em cima e cada ponto cardeal
+    // aponta para a direção real (o desenho fica espelhado em relação ao céu visto de baixo).
+    // Em pé (ou sem bússola): a frente fica embaixo, como o céu visto à sua frente.
+    const fy = compass != null && flat ? -1 : 1;
     // projeção estereográfica com o zênite no centro e o horizonte na borda
     const proj = (ra, dec, any) => { const [alt, az] = Ceu.altAz(ra, dec, pos.lat, st); if (alt < -2 && !any) return null;
       const r = Rr * Math.tan((90 - alt) * Math.PI / 360), a = (az - rot) * Math.PI / 180;
-      return [c + r * Math.sin(a), c + r * Math.cos(a), alt, az]; };
+      return [c + r * Math.sin(a), c + fy * r * Math.cos(a), alt, az]; };
     const S = Ceu.sun(date), sAlt = Ceu.altAz(...S.eq, pos.lat, st)[0];
     const day = Math.max(0, Math.min(1, (sAlt + 12) / 12));      // 0 = noite fechada, 1 = dia
     ctx.clearRect(0, 0, W, W);
@@ -69,7 +73,7 @@ async function skyView() {
     const scp = proj(0, -90), ncp = proj(0, 90);
     for (const [pp, lb, az] of [[scp, t('sky.polo_sul_celeste'), 180], [ncp, t('sky.polo_norte_celeste'), 0]]) if (pp) {
       const a = (az - rot) * Math.PI / 180;
-      ctx.beginPath(); ctx.moveTo(pp[0], pp[1]); ctx.lineTo(c + Rr * Math.sin(a), c + Rr * Math.cos(a)); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(pp[0], pp[1]); ctx.lineTo(c + Rr * Math.sin(a), c + fy * Rr * Math.cos(a)); ctx.stroke();
       ctx.setLineDash([]); ctx.beginPath(); ctx.arc(pp[0], pp[1], 4, 0, 7); ctx.stroke(); ctx.setLineDash([5, 5]);
       ctx.fillStyle = P.guide; ctx.font = '11px system-ui'; ctx.fillText(lb, pp[0] + 7, pp[1] - 5);
     }
@@ -100,7 +104,7 @@ async function skyView() {
     ctx.strokeStyle = P.ring; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(c, c, Rr, 0, 7); ctx.stroke();
     ctx.font = 'bold 14px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (const [az, l] of [[0, 'N'], [90, 'L'], [180, 'S'], [270, 'O']]) { const a = (az - rot) * Math.PI / 180;
-      ctx.fillStyle = l === 'S' || l === 'N' ? P.guide : P.text; ctx.fillText(l, c + (Rr + 12) * Math.sin(a), c + (Rr + 12) * Math.cos(a)); }
+      ctx.fillStyle = l === 'S' || l === 'N' ? P.guide : P.text; ctx.fillText(l, c + (Rr + 12) * Math.sin(a), c + fy * (Rr + 12) * Math.cos(a)); }
     ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
     $('#sktime').textContent = (offset ? '' : (t('sky.agora') + ' ')) + date.toLocaleString('pt-BR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
       + (sAlt > -6 ? (' ' + t('sky.dia_estrelas_nao')) : '') + ` · ${Ceu.moonName(M)}`;
@@ -121,11 +125,32 @@ async function skyView() {
   $('#skred').onclick = e => { const on = !document.body.classList.contains('red-night'); document.body.classList.toggle('red-night', on); store.set('ceu.red', on); e.target.setAttribute('aria-pressed', on); draw(); };
   document.body.classList.toggle('red-night', night);
   cleanups.push(() => document.body.classList.remove('red-night'));
-  // bússola do celular: o lado para onde o celular aponta fica embaixo no mapa
-  const onOri = e => { const hd = e.webkitCompassHeading ?? (e.absolute && e.alpha != null ? 360 - e.alpha : null); if (hd == null) return;
-    const ang = (screen.orientation?.angle || 0); compass = Ceu.norm(hd + ang); if (!onOri.t) onOri.t = requestAnimationFrame(() => { onOri.t = 0; draw(); }); };
+  // bússola do celular: a direção para onde a pessoa olha fica embaixo no mapa.
+  // Antes só o alpha era usado; ele só vale com o celular deitado e, com o celular em pé (como o mapa pede), trava
+  // e passa a mudar com a inclinação para os lados. Agora a direção sai da orientação completa (alpha, beta e gamma):
+  // soma do topo da tela com a traseira do celular, projetada no chão, que funciona em pé, deitado ou inclinado.
+  const heading = (al, be, ga, ang) => {
+    const r = Math.PI / 180, cA = Math.cos(al * r), sA = Math.sin(al * r), cB = Math.cos(be * r), sB = Math.sin(be * r),
+      cG = Math.cos(ga * r), sG = Math.sin(ga * r), ux = Math.sin(ang * r), uy = Math.cos(ang * r);   // topo da tela no aparelho
+    // eixos do aparelho em (leste, norte): direita, topo e traseira (para onde a câmera olha)
+    const X = [cA * cG - sA * sB * sG, sA * cG + cA * sB * sG], Y = [-sA * cB, cA * cB], B = [-cA * sG - sA * sB * cG, -sA * sG + cA * sB * cG];
+    const e = ux * X[0] + uy * Y[0] + B[0], n = ux * X[1] + uy * Y[1] + B[1];
+    return Math.hypot(e, n) < 1e-3 ? null : Ceu.norm(Math.atan2(e, n) / r);
+  };
+  let iosOff = null;   // iPhone: o alpha é relativo; o norte vem do webkitCompassHeading, medido com o celular quase deitado
+  const onOri = e => { if (e.alpha == null || e.beta == null || e.gamma == null) return;
+    let al = e.alpha;
+    if (e.webkitCompassHeading != null) {
+      if (iosOff == null || (Math.abs(e.beta) < 40 && Math.abs(e.gamma) < 40)) iosOff = 360 - e.webkitCompassHeading - e.alpha;
+      al += iosOff;
+    } else if (!e.absolute) return;   // sem norte de verdade, girar só confundiria
+    const hd = heading(al, e.beta, e.gamma, screen.orientation?.angle ?? window.orientation ?? 0); if (hd == null) return;
+    // deitado = tela virada para cima (com folga para não ficar trocando de vista perto de 50°)
+    const up = Math.cos(e.beta * Math.PI / 180) * Math.cos(e.gamma * Math.PI / 180); flat = flat ? up > .55 : up > .7;
+    compass = compass == null ? hd : Ceu.norm(compass + .35 * (((hd - compass + 540) % 360) - 180));   // suaviza o tremor do sensor
+    if (!onOri.t) onOri.t = requestAnimationFrame(() => { onOri.t = 0; draw(); }); };
   const evName = 'ondeviceorientationabsolute' in window ? 'deviceorientationabsolute' : 'deviceorientation';
-  const stopCompass = () => { window.removeEventListener(evName, onOri); $('#skcmp')?.setAttribute('aria-pressed', 'false'); };
+  const stopCompass = () => { window.removeEventListener(evName, onOri); flat = false; iosOff = null; $('#skcmp')?.setAttribute('aria-pressed', 'false'); };
   $('#skcmp').onclick = async e => {
     if (e.target.getAttribute('aria-pressed') === 'true') { stopCompass(); compass = null; draw(); return; }
     try { if (typeof DeviceOrientationEvent?.requestPermission === 'function' && await DeviceOrientationEvent.requestPermission() !== 'granted') throw 0; }
@@ -135,6 +160,15 @@ async function skyView() {
     window.addEventListener(evName, onOri); e.target.setAttribute('aria-pressed', 'true');
   };
   cleanups.push(stopCompass);
+  // modo imersivo: tela cheia, aponte o celular para o céu (céu desenhado ou câmera)
+  $('#skim').onclick = async () => {
+    try { if (typeof DeviceOrientationEvent?.requestPermission === 'function') await DeviceOrientationEvent.requestPermission(); } catch {}
+    try {
+      if (!window.SkyImmersive) await loadScript('/js/ceu-imersivo.js?v=2');
+      stopCompass(); compass = null; draw();
+      const close = SkyImmersive.open({ pos, CEU, red: document.body.classList.contains('red-night'), offset: () => offset }); cleanups.push(close);
+    } catch (er) { $('#skinfo').textContent = `${t('sky.im_falhou')} ${er?.message || ''}`.trim(); }   // mostra o erro em vez de não fazer nada
+  };
   const ro = new ResizeObserver(() => draw()); ro.observe(cv.parentElement); cleanups.push(() => ro.disconnect());
   draw(); later(() => { if (!offset) draw(); }, 30000);
 }
