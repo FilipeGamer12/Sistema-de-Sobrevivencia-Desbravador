@@ -191,7 +191,15 @@ async function mapView(arg) {
       if (!A && gpsOk()) startNav();   // saindo daqui com GPS: começa a navegar na hora, como no Google Maps
     } catch (e) {
       if (reroute) return;
-      const m = String(e.message); sheet(`<span class="note" style="display:block">${m.includes('no_valhalla') ? t('nav.no_valhalla') : m.includes('no_routing_data') ? t('nav.no_data') : esc(m)}</span>`);
+      let code = ''; try { code = JSON.parse(e.message).error || ''; } catch {}
+      const known = ['no_valhalla', 'no_routing_data', 'cross_region', 'far_from_road', 'too_far', 'no_path', 'route_failed'];
+      const msg = code === 'no_routing_data' ? t('nav.no_data') : known.includes(code) ? t('nav.' + code) : esc(String(e.message));
+      // outro meio de transporte costuma resolver (ex.: destino numa trilha, só a pé)
+      const alt = ['no_path', 'too_far'].includes(code) ? ['auto', 'pedestrian', 'bicycle'].filter(x => x !== mode) : [];
+      sheet(`<span class="note" style="display:block">${msg}</span>${alt.length ? `<div class="ns-modes">${alt.map(x => `<button class="btn" data-m="${x}">${t('nav.try_mode')} ${t('mode.' + x).toLowerCase()}</button>`).join('')}</div>` : ''}
+        <button class="btn" id="clr">${t('nav.clear')}</button>`);
+      sheetEl.querySelectorAll('[data-m]').forEach(b => b.onclick = () => calc(b.dataset.m));
+      $('#clr').onclick = clearRoute;
     }
   }
 

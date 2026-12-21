@@ -248,3 +248,14 @@ def test_hotspot_so_o_computador_liga(app, monkeypatch):
     from ssd import config
     assert config.load()["hotspot_ssid"] == "Minha Rede"
     monkeypatch.setitem(mesh._hotspot, "state", "off")
+
+
+def test_download_descarta_parcial_de_outra_versao(servidor, tmp_path):
+    """O arquivo mudou no servidor (a Geofabrik troca o -latest todo dia): o parcial antigo não pode ser reaproveitado."""
+    import json
+    url, data = servidor
+    part = tmp_path / "z.bin.part"
+    part.write_bytes(b"\0" * (len(data) - 123))   # parcial em pedaços de um arquivo de outro tamanho
+    (tmp_path / "z.bin.part.json").write_text(json.dumps({"total": len(data) - 123, "segs": [[0, len(data) - 123, len(data) - 123]]}))
+    net.download(url, tmp_path / "z.bin")
+    assert (tmp_path / "z.bin").read_bytes() == data

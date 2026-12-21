@@ -100,18 +100,23 @@ def download(url, dest, timeout=60, progress=None, label="Baixando", cancel=None
         sf.unlink(missing_ok=True)
         return _download_single(url, dest, timeout, progress, label, cancel)
 
-    st = None
+    st, stale = None, False
     try:
         st = json.loads(sf.read_text(encoding="utf-8"))
         if st.get("total") != total or not part.exists() or part.stat().st_size != total:
-            st = None
+            st, stale = None, True
     except (OSError, ValueError):
         pass
     if st is None:
-        # parcial antigo (de uma conexão só): aproveita o que já veio e divide só o resto
-        have = part.stat().st_size if part.exists() else 0
+        # parcial antigo (de uma conexão só): aproveita o que já veio e divide só o resto.
+        # Se havia um parcial em pedaços de outro tamanho, o arquivo no servidor mudou (a Geofabrik troca o
+        # "-latest" todo dia) e o parcial já nasceu com o tamanho antigo, cheio de buracos: começa do zero,
+        # senão o resultado sai corrompido (e a montagem das rotas falha sempre).
+        have = 0 if stale else part.stat().st_size if part.exists() else 0
         if have >= total:
             have = 0
+        if not have:
+            part.unlink(missing_ok=True)
         step = max(1, -(-(total - have) // conns))
         st = {"total": total, "segs": [[a, min(a + step, total), a] for a in range(have, total, step)]}
         if have:

@@ -162,43 +162,77 @@ STAGES = ["parsing ways", "parsing relations", "parsing nodes", "constructing ed
 STAGE_PT = ["ruas", "relações", "pontos", "ligações", "blocos", "melhorias", "hierarquia", "atalhos", "restrições", "limpeza"]
 
 
-def build_routing(progress, rid, pbf_url=None):
+def _build_error(lines):
+    """A última linha da montagem costuma ser só o rastro do lançador em Python; procura a que explica o erro."""
+    text = "\n".join(lines).lower()
+    if "bad_alloc" in text or "memoryerror" in text or "out of memory" in text:
+        return "faltou memória (RAM). Feche outros programas ou escolha uma região menor"
+    if "no space left" in text or "not enough space" in text:
+        return "faltou espaço no disco"
+    if any(k in text for k in ("pbf_error", "pbf error", "zlib", "invalid blob", "unexpected end of file")):
+        return "o arquivo de ruas baixado estava corrompido"
+    for line in reversed(lines):
+        low = line.lower()
+        if any(k in low for k in ("[error]", "exception", "terminate", "what():")) and "calledprocesserror" not in low:
+            return line[-160:]
+    return (lines[-1] if lines else "sem detalhes")[-160:]
+
+
+def _run_build(progress, building, pbf):
     import sys
-    import valhalla
-    gf = REGIONS.get(rid, {}).get("geofabrik")
-    if not gf and not pbf_url:
-        raise RuntimeError("Sem dados de rota para esta região")
-    d = ROUTING / rid
-    pbf = ROUTING / f"{rid}.osm.pbf"       # fora da pasta da região: uma tentativa que falhar não baixa tudo de novo
-    shutil.rmtree(d, ignore_errors=True)   # recomeça limpo (uma tentativa anterior pode ter parado no meio)
-    (d / "tiles").mkdir(parents=True)      # o get_config exige que a pasta já exista
-    if not pbf.exists():
-        net.download(pbf_url or f"https://download.geofabrik.de/{gf}-latest.osm.pbf", pbf, progress=progress,
-                     label="Baixando dados de ruas")
-    # tile_extract vazio: usa a pasta de tiles; verbose: mostra o andamento da montagem na tela
-    cfg = valhalla.get_config(tile_extract="", tile_dir=str(d / "tiles"), verbose=True)
-    cfg["mjolnir"]["concurrency"] = max(1, (os.cpu_count() or 2) - 1)   # todos os núcleos menos um: bem mais rápido
-    building = d / "config.building.json"
-    building.write_text(json.dumps(cfg))
-    progress(0, 100, "Montando as rotas…")
     # o lançador do pyvalhalla procura a si mesmo no PATH: inclui a pasta de scripts do ambiente Python
     scripts = str(Path(sys.executable).parent)
     env = dict(os.environ, PATH=scripts + os.pathsep + os.environ.get("PATH", ""))
     exe = shutil.which("valhalla_build_tiles", path=env["PATH"]) or str(Path(scripts) / f"valhalla_build_tiles{config.EXE}")
     p = subprocess.Popen([exe, "-c", str(building), str(pbf)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
-    last, cur = "", -1
+    tail, cur = [], -1
     for line in p.stdout:
         line = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line).strip()
         if line:
-            last = line
+            tail = (tail + [line])[-40:]
             low = line.lower()
             step = next((i for i, k in enumerate(STAGES) if k in low), None)
             if step is not None and step > cur:  # só avança (algumas linhas citam etapas futuras)
                 cur = step
                 progress(int(100 * step / len(STAGES)), 100, f"Montando as rotas: etapa {step + 1} de {len(STAGES)} ({STAGE_PT[step]})")
-    if p.wait() != 0:
-        raise RuntimeError(f"A montagem das rotas falhou: {last[-160:]}")
+    if p.wait() == 0:
+        return None
+    log.error("Rotas: valhalla_build_tiles saiu com %s. Últimas linhas:\n%s", p.returncode, "\n".join(tail))
+    return _build_error(tail)
+
+
+def build_routing(progress, rid, pbf_url=None):
+    import valhalla
+    gf = REGIONS.get(rid, {}).get("geofabrik")
+    if not gf and not pbf_url:
+        raise RuntimeError("Sem dados de rota para esta região")
+    d = ROUTING / rid
+    pbf = ROUTING / f"{rid}.osm.pbf"       # fora da pasta da região: uma tentativa que falhar não baixa tudo de novo
+    url = pbf_url or f"https://download.geofabrik.de/{gf}-latest.osm.pbf"
+    _actors.pop(rid, None)                 # solta os dados antigos antes de apagar a pasta
+    for attempt in range(2):
+        shutil.rmtree(d, ignore_errors=True)   # recomeça limpo (uma tentativa anterior pode ter parado no meio)
+        (d / "tiles").mkdir(parents=True)      # o get_config exige que a pasta já exista
+        reused = pbf.exists()
+        if not reused:
+            net.download(url, pbf, progress=progress, label="Baixando dados de ruas")
+        # tile_extract vazio: usa a pasta de tiles; verbose: mostra o andamento da montagem na tela
+        cfg = valhalla.get_config(tile_extract="", tile_dir=str(d / "tiles"), verbose=True)
+        cfg["mjolnir"]["concurrency"] = max(1, (os.cpu_count() or 2) - 1)   # todos os núcleos menos um: bem mais rápido
+        building = d / "config.building.json"
+        building.write_text(json.dumps(cfg))
+        progress(0, 100, "Montando as rotas…")
+        err = _run_build(progress, building, pbf)
+        if not err:
+            break
+        shutil.rmtree(d, ignore_errors=True)   # não deixa meia montagem para trás
+        if "corrompido" in err:
+            pbf.unlink(missing_ok=True)        # senão toda nova tentativa falharia com o mesmo arquivo estragado
+            if reused and attempt == 0:
+                progress(msg="O arquivo de ruas guardado estava estragado; baixando de novo…")
+                continue
+        raise RuntimeError(f"A montagem das rotas falhou: {err}")
     pbf.unlink(missing_ok=True)
     progress(100, 100, "Rotas prontas")
     cfg["logging"]["type"] = ""            # no uso diário, o motor não escreve nada no console
@@ -208,17 +242,64 @@ def build_routing(progress, rid, pbf_url=None):
     progress(msg="Rotas prontas")
 
 
-def actor_for(lon, lat):
+def _in_bbox(rid, lon, lat):
+    bb = REGIONS.get(rid, {}).get("bbox")
+    if not bb:
+        return True  # mundo ou região própria: não dá para saber pela caixa, quem decide é o locate
+    x0, y0, x1, y1 = map(float, bb.split(","))
+    return x0 - 0.5 <= lon <= x1 + 0.5 and y0 - 0.5 <= lat <= y1 + 0.5
+
+
+def _actor(rid):
     import valhalla
-    for rid in [m["id"] for m in installed_maps() if m["routing"]]:
-        if rid not in _actors:
-            _actors[rid] = valhalla.Actor(str(ROUTING / rid / "config.json"))
+    if rid not in _actors:
+        _actors[rid] = valhalla.Actor(str(ROUTING / rid / "config.json"))
+    return _actors[rid]
+
+
+def _covered(actor, pts, mode):
+    """Quais pontos têm rua por perto nos dados desta região. O locate não dá erro fora da área:
+    devolve a lista de ruas vazia — antes isso era tratado como sucesso e a primeira região sempre era escolhida."""
+    res = actor.locate({"locations": [{"lon": p[0], "lat": p[1]} for p in pts], "costing": mode})
+    res = res if isinstance(res, list) else json.loads(res)
+    return [bool(r.get("edges")) for r in res]
+
+
+def actor_for(pts, mode="auto"):
+    """Escolhe a região com rotas que cobre todos os pontos. Devolve (actor, erro)."""
+    rids = [m["id"] for m in installed_maps() if m["routing"]]
+    if not rids:
+        return None, "no_routing_data"
+    # primeiro as regiões cuja caixa contém os pontos (não carrega à toa os dados das outras)
+    rids.sort(key=lambda r: not all(_in_bbox(r, p[0], p[1]) for p in pts))
+    seen = [False] * len(pts)   # pontos que alguma região cobre
+    for rid in rids:
         try:
-            _actors[rid].locate({"locations": [{"lat": lat, "lon": lon}]})
-            return _actors[rid]
+            a = _actor(rid)
+            cov = _covered(a, pts, mode)
         except Exception:
+            log.exception("Rotas: falha ao consultar a região %s", rid)
+            _actors.pop(rid, None)
             continue
-    return None
+        if all(cov):
+            return a, None
+        seen = [x or y for x, y in zip(seen, cov)]
+    if not any(seen):
+        return None, "no_routing_data"
+    # cada ponto está em alguma região, mas não há uma que tenha todos: origem e destino em regiões diferentes;
+    # senão, algum ponto está longe de qualquer rua (ou fora de todas as regiões com rotas)
+    return None, "cross_region" if all(seen) else "far_from_road"
+
+
+# mensagens do Valhalla (em inglês) -> códigos que a tela traduz
+_ROUTE_ERRORS = [("no suitable edges", "far_from_road"), ("max distance", "too_far"), ("exceeds the max", "too_far"),
+                 ("no path could be found", "no_path"), ("unconnected regions", "no_path"),
+                 ("failed to find a route", "no_path"), ("no route", "no_path")]
+
+
+def route_error_code(msg):
+    low = str(msg).lower()
+    return next((code for k, code in _ROUTE_ERRORS if k in low), "route_failed")
 
 
 # ---------- busca de lugares ----------
@@ -372,23 +453,39 @@ async def delete_region(request):
     return JSONResponse({"ok": True})
 
 
+_route_lock = __import__("threading").Lock()
+
+
 async def route(request):
     b = await request.json()
-    pts = b.get("points", [])
-    if len(pts) < 2:
+    pts = b.get("points") or []
+    mode = b.get("mode", "auto")
+    try:
+        pts = [[float(p[0]), float(p[1])] for p in pts]
+    except (TypeError, ValueError, IndexError):
+        raise HTTPException(400)
+    if len(pts) < 2 or mode not in ("auto", "pedestrian", "bicycle"):
         raise HTTPException(400)
     if not have_valhalla():
         return JSONResponse({"error": "no_valhalla"}, status_code=501)
-    a = actor_for(pts[0][0], pts[0][1])
-    if not a:
-        return JSONResponse({"error": "no_routing_data"}, status_code=404)
-    req = {"locations": [{"lon": p[0], "lat": p[1]} for p in pts], "costing": b.get("mode", "auto"),
-           "directions_options": {"language": "pt-BR", "units": "kilometers"}}
-    try:
-        res = a.route(req)
-        return JSONResponse(res if isinstance(res, dict) else json.loads(res))
-    except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=422)
+
+    def calc():
+        # fora do laço principal: uma rota longa não trava o servidor (GPS, mapa…) enquanto é calculada.
+        # Uma de cada vez: o Actor do Valhalla não é feito para ser usado por várias threads juntas.
+        with _route_lock:
+            a, err = actor_for(pts, mode)
+            if not a:
+                return {"error": err}, 404
+            req = {"locations": [{"lon": p[0], "lat": p[1]} for p in pts], "costing": mode,
+                   "directions_options": {"language": "pt-BR", "units": "kilometers"}}
+            try:
+                res = a.route(req)
+            except Exception as e:
+                log.info("Rota não encontrada (%s): %s", mode, e)
+                return {"error": route_error_code(e), "detail": str(e)}, 422
+            return (res if isinstance(res, dict) else json.loads(res)), 200
+    body, status = await run_in_threadpool(calc)
+    return JSONResponse(body, status_code=status)
 
 
 def info():
